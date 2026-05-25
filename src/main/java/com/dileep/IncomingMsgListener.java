@@ -1,41 +1,66 @@
 package com.dileep;
 
-import java.util.Map;
-
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.DeliverCallback;
 
-public class IncomingMsgListener {
-    private static final String QUEUE_NAME = "post-order-fulfilment-queue";
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 
-    private PostFulfilmentMsgProcessor postFulfilmentMsgProcessor;
+public class IncomingMsgListener implements AutoCloseable {
 
-    public IncomingMsgListener(PostFulfilmentMsgProcessor postFulfilmentMsgProcessor) {
+    private static final List<String> QUEUE_NAMES = List.of(
+            "ticket-bus",
+            "ticket-train",
+            "ticket-flight",
+            "ticket-movie"
+    );
+
+    private final PostFulfilmentMsgProcessor postFulfilmentMsgProcessor;
+    private final FulfilmentProperties properties;
+    private Connection connection;
+    private Channel channel;
+
+    public IncomingMsgListener(PostFulfilmentMsgProcessor postFulfilmentMsgProcessor, FulfilmentProperties properties) {
         this.postFulfilmentMsgProcessor = postFulfilmentMsgProcessor;
+        this.properties = properties;
     }
 
     public void init() throws Exception {
-        ConnectionFactory cf = new ConnectionFactory();
-        cf.setHost("localhost");
-        Connection conn = cf.newConnection();
-        Channel ch = conn.createChannel();
+        ConnectionFactory connectionFactory = new ConnectionFactory();
+        connectionFactory.setHost(properties.getRabbitHost());
+        connectionFactory.setPort(properties.getRabbitPort());
 
-        Map<String, Object> args = Map.of("x-queue-type", "quorum");
-        ch.queueDeclare(QUEUE_NAME, true, false, false, args);
+        connection = connectionFactory.newConnection();
+        channel = connection.createChannel();
 
-        System.out.println(" [*] Waiting for messages.");
+        for (String queueName : QUEUE_NAMES) {
+            channel.queueDeclare(queueName, true, false, false, null);
+            registerConsumer(queueName);
+        }
 
-        DeliverCallback deliverCallback = (consumerTag, delivery) -> {
-            String msg = new String(delivery.getBody(), "UTF-8");
-            System.out.println(" [x] Received '" + msg + "'");
-            postFulfilmentMsgProcessor.process(msg);
-        };
-
-        ch.basicConsume(QUEUE_NAME, true, deliverCallback, consumerTag -> {});
-
+        System.out.println(" [*] Waiting for ticket fulfilment messages.");
     }
 
+    private void registerConsumer(String queueName) throws IOException {
+        DeliverCallback deliverCallback = (consumerTag, delivery) -> {
+            String message = new String(delivery.getBody(), StandardCharsets.UTF_8);
+            System.out.println(" [x] Received from " + queueName + " -> " + message);
+            postFulfilmentMsgProcessor.process(message, queueName);
+        };
 
+        channel.basicConsume(queueName, true, deliverCallback, consumerTag -> { });
+    }
+
+    @Override
+    public void close() throws Exception {
+        if (channel != null && channel.isOpen()) {
+            channel.close();
+        }
+        if (connection != null && connection.isOpen()) {
+            connection.close();
+        }
+    }
 }
